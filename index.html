@@ -7,70 +7,378 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <style>
-        body { margin: 0; padding: 0; overflow: hidden; background-color: #2c3e50; }
+        body { 
+            margin: 0; 
+            padding: 0; 
+            overflow: hidden; 
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            touch-action: none;
+        }
         canvas { display: block; }
-        #ui { position: absolute; top: 20px; width: 100%; text-align: center; color: white; font-family: sans-serif; pointer-events: none; }
+        #ui { 
+            position: absolute; 
+            top: 10px; 
+            width: 100%; 
+            text-align: center; 
+            color: white; 
+            font-family: Arial, sans-serif; 
+            font-size: 18px;
+            pointer-events: none;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+        }
+        #level-indicator {
+            position: absolute;
+            top: 50px;
+            width: 100%;
+            text-align: center;
+            color: #f1c40f;
+            font-family: Arial, sans-serif;
+            font-size: 24px;
+            font-weight: bold;
+            pointer-events: none;
+        }
+        #restart-btn {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 15px 40px;
+            background: #e74c3c;
+            color: white;
+            border: none;
+            border-radius: 25px;
+            font-size: 18px;
+            cursor: pointer;
+            display: none;
+            font-family: Arial, sans-serif;
+        }
+        #next-level-btn {
+            position: absolute;
+            bottom: 80px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 15px 40px;
+            background: #27ae60;
+            color: white;
+            border: none;
+            border-radius: 25px;
+            font-size: 18px;
+            cursor: pointer;
+            display: none;
+            font-family: Arial, sans-serif;
+        }
     </style>
 </head>
 <body>
-<div id="ui">Кликни, чтобы перерезать веревку!</div>
-<script>
-    const tg = window.Telegram.WebApp;
-    tg.expand();
-    tg.ready();
+    <div id="ui">Проведи пальцем, чтобы разрезать верёвку!</div>
+    <div id="level-indicator">Уровень 1 / 5</div>
+    <button id="restart-btn">🔄 Заново</button>
+    <button id="next-level-btn">➡️ След. уровень</button>
 
-    const Engine = Matter.Engine,
-          Render = Matter.Render,
-          Runner = Matter.Runner,
-          Bodies = Matter.Bodies,
-          Composite = Matter.Composite,
-          Constraint = Matter.Constraint;
+    <script>
+        const tg = window.Telegram.WebApp;
+        tg.expand();
+        tg.ready();
 
-    const engine = Engine.create();
-    const world = engine.world;
+        // --- Matter.js Setup ---
+        const Engine = Matter.Engine,
+              Render = Matter.Render,
+              Runner = Matter.Runner,
+              Bodies = Matter.Bodies,
+              Composite = Matter.Composite,
+              Constraint = Matter.Constraint,
+              Mouse = Matter.Mouse,
+              Vector = Matter.Vector,
+              Body = Matter.Body;
 
-    const render = Render.create({
-        element: document.body,
-        engine: engine,
-        options: {
-            width: window.innerWidth,
-            height: window.innerHeight,
-            wireframes: false,
-            background: '#2c3e50'
+        const engine = Engine.create();
+        const world = engine.world;
+
+        const render = Render.create({
+            element: document.body,
+            engine: engine,
+            options: {
+                width: window.innerWidth,
+                height: window.innerHeight,
+                wireframes: false,
+                background: 'transparent'
+            }
+        });
+
+        // --- Игровые переменные ---
+        let currentLevel = 0;
+        let candy = null;
+        let basket = null;
+        let ropes = [];
+        let isGameWon = false;
+        let cutLine = [];
+        let isDrawing = false;
+
+        // --- Конфигурация уровней ---
+        const levels = [
+            {
+                // Уровень 1: Прямая верёвка
+                candyX: 0.5, candyY: 0.4,
+                ropePoints: [{x: 0.5, y: 0.1}],
+                basketX: 0.5, basketY: 0.8
+            },
+            {
+                // Уровень 2: Две верёвки
+                candyX: 0.5, candyY: 0.4,
+                ropePoints: [{x: 0.3, y: 0.1}, {x: 0.7, y: 0.1}],
+                basketX: 0.5, basketY: 0.85
+            },
+            {
+                // Уровень 3: Верёвка сбоку
+                candyX: 0.7, candyY: 0.3,
+                ropePoints: [{x: 0.3, y: 0.1}],
+                basketX: 0.3, basketY: 0.8
+            },
+            {
+                // Уровень 4: Три верёвки
+                candyX: 0.5, candyY: 0.35,
+                ropePoints: [{x: 0.2, y: 0.1}, {x: 0.5, y: 0.1}, {x: 0.8, y: 0.1}],
+                basketX: 0.5, basketY: 0.9
+            },
+            {
+                // Уровень 5: Сложный
+                candyX: 0.6, candyY: 0.3,
+                ropePoints: [{x: 0.2, y: 0.15}, {x: 0.8, y: 0.1}, {x: 0.5, y: 0.05}],
+                basketX: 0.3, basketY: 0.85
+            }
+        ];
+
+        // --- Создание верёвки из сегментов ---
+        function createRope(startX, startY, endBody, segmentCount = 15) {
+            const segments = [];
+            const constraints = [];
+            const segmentLength = Math.abs(startY - endBody.position.y) / segmentCount;
+            
+            let prevBody = Bodies.circle(startX * window.innerWidth, startY * window.innerHeight, 5, {
+                isStatic: true,
+                render: { fillStyle: '#8e44ad' }
+            });
+            segments.push(prevBody);
+
+            for (let i = 1; i < segmentCount; i++) {
+                const y = startY * window.innerHeight + i * segmentLength;
+                const segment = Bodies.circle(startX * window.innerWidth, y, 5, {
+                    density: 0.001,
+                    frictionAir: 0.01,
+                    render: { fillStyle: '#9b59b6' }
+                });
+                segments.push(segment);
+
+                const constraint = Constraint.create({
+                    bodyA: prevBody,
+                    bodyB: segment,
+                    stiffness: 0.8,
+                    length: segmentLength,
+                    render: { visible: false }
+                });
+                constraints.push(constraint);
+                prevBody = segment;
+            }
+
+            // Последнее соединение с конфетой
+            const finalConstraint = Constraint.create({
+                bodyA: prevBody,
+                bodyB: endBody,
+                stiffness: 0.8,
+                length: segmentLength,
+                render: { visible: false }
+            });
+            constraints.push(finalConstraint);
+
+            return { segments, constraints };
         }
-    });
 
-    const anchor = Bodies.circle(window.innerWidth / 2, 50, 20, { 
-        isStatic: true,
-        render: { fillStyle: '#e74c3c' }
-    });
+        // --- Загрузка уровня ---
+        function loadLevel(levelIndex) {
+            Composite.clear(world);
+            ropes = [];
+            isGameWon = false;
+            cutLine = [];
+            
+            document.getElementById('restart-btn').style.display = 'none';
+            document.getElementById('next-level-btn').style.display = 'none';
+            document.getElementById('level-indicator').innerText = `Уровень ${levelIndex + 1} / ${levels.length}`;
+            document.getElementById('ui').innerText = "Проведи пальцем, чтобы разрезать верёвку!";
+            document.getElementById('ui').style.color = 'white';
 
-    const candy = Bodies.circle(window.innerWidth / 2, 300, 40, {
-        density: 0.005,
-        frictionAir: 0.01,
-        restitution: 0.5,
-        render: { fillStyle: '#f1c40f' }
-    });
+            const level = levels[levelIndex];
+            const w = window.innerWidth;
+            const h = window.innerHeight;
 
-    const rope = Constraint.create({
-        bodyA: anchor,
-        bodyB: candy,
-        stiffness: 0.05,
-        length: 250,
-        render: { visible: true, lineWidth: 5, strokeStyle: '#ecf0f1' }
-    });
+            // Создаём конфету
+            candy = Bodies.circle(level.candyX * w, level.candyY * h, 25, {
+                density: 0.005,
+                frictionAir: 0.01,
+                restitution: 0.3,
+                render: { 
+                    fillStyle: '#f1c40f',
+                    strokeStyle: '#e67e22',
+                    lineWidth: 3
+                }
+            });
 
-    Composite.add(world, [anchor, candy, rope]);
+            // Создаём корзинку
+            basket = Bodies.rectangle(level.basketX * w, level.basketY * h, 60, 40, {
+                isStatic: true,
+                render: { 
+                    fillStyle: '#27ae60',
+                    strokeStyle: '#2ecc71',
+                    lineWidth: 3
+                }
+            });
 
-    render.canvas.addEventListener('click', () => {
-        Composite.remove(world, rope);
-        if(tg.HapticFeedback) tg.HapticFeedback.impactOccurred('medium');
-        document.querySelector('#ui').innerText = "Опа! Конфета упала!";
-    });
+            // Создаём верёвки
+            level.ropePoints.forEach(point => {
+                const rope = createRope(point.x, point.y, candy);
+                ropes.push(rope);
+                Composite.add(world, [...rope.segments, ...rope.constraints]);
+            });
 
-    Render.run(render);
-    const runner = Runner.create();
-    Runner.run(runner, engine);
-</script>
+            Composite.add(world, [candy, basket]);
+        }
+
+        // --- Проверка победы ---
+        function checkWin() {
+            if (isGameWon) return;
+            
+            const dx = candy.position.x - basket.position.x;
+            const dy = candy.position.y - basket.position.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+
+            if (distance < 50 && candy.velocity.y < 2) {
+                isGameWon = true;
+                document.getElementById('ui').innerText = "🎉 Победа! Конфета в корзинке!";
+                document.getElementById('ui').style.color = '#2ecc71';
+                
+                if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+                
+                if (currentLevel < levels.length - 1) {
+                    document.getElementById('next-level-btn').style.display = 'block';
+                } else {
+                    document.getElementById('ui').innerText = "🏆 Все уровни пройдены!";
+                }
+            }
+        }
+
+        // --- Разрезание верёвки ---
+        function cutRope(lineStart, lineEnd) {
+            ropes.forEach(rope => {
+                rope.constraints.forEach((constraint, index) => {
+                    if (!constraint.bodyA || !constraint.bodyB) return;
+                    
+                    const p1 = constraint.bodyA.position;
+                    const p2 = constraint.bodyB.position;
+                    
+                    if (lineIntersect(lineStart, lineEnd, p1, p2)) {
+                        Composite.remove(world, constraint);
+                        rope.constraints.splice(index, 1);
+                        if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
+                    }
+                });
+            });
+        }
+
+        // --- Проверка пересечения линий ---
+        function lineIntersect(p1, p2, p3, p4) {
+            const det = (p2.x - p1.x) * (p4.y - p3.y) - (p4.x - p3.x) * (p2.y - p1.y);
+            if (det === 0) return false;
+            
+            const lambda = ((p4.y - p3.y) * (p4.x - p1.x) + (p3.x - p4.x) * (p4.y - p1.y)) / det;
+            const gamma = ((p1.y - p2.y) * (p4.x - p1.x) + (p2.x - p1.x) * (p4.y - p1.y)) / det;
+            
+            return (0 < lambda && lambda < 1) && (0 < gamma && gamma < 1);
+        }
+
+        // --- Обработка касаний ---
+        render.canvas.addEventListener('mousedown', (e) => {
+            isDrawing = true;
+            cutLine = [{ x: e.clientX, y: e.clientY }];
+        });
+
+        render.canvas.addEventListener('mousemove', (e) => {
+            if (!isDrawing) return;
+            const lastPoint = cutLine[cutLine.length - 1];
+            const newPoint = { x: e.clientX, y: e.clientY };
+            
+            if (Vector.magnitude(Vector.sub(newPoint, lastPoint)) > 10) {
+                cutLine.push(newPoint);
+                cutRope(lastPoint, newPoint);
+            }
+            
+            if (cutLine.length > 50) cutLine.shift();
+        });
+
+        render.canvas.addEventListener('mouseup', () => {
+            isDrawing = false;
+            cutLine = [];
+        });
+
+        render.canvas.addEventListener('touchstart', (e) => {
+            isDrawing = true;
+            cutLine = [{ x: e.touches[0].clientX, y: e.touches[0].clientY }];
+            e.preventDefault();
+        });
+
+        render.canvas.addEventListener('touchmove', (e) => {
+            if (!isDrawing) return;
+            const lastPoint = cutLine[cutLine.length - 1];
+            const newPoint = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            
+            if (Vector.magnitude(Vector.sub(newPoint, lastPoint)) > 10) {
+                cutLine.push(newPoint);
+                cutRope(lastPoint, newPoint);
+            }
+            
+            if (cutLine.length > 50) cutLine.shift();
+            e.preventDefault();
+        });
+
+        render.canvas.addEventListener('touchend', () => {
+            isDrawing = false;
+            cutLine = [];
+        });
+
+        // --- Кнопки ---
+        document.getElementById('restart-btn').addEventListener('click', () => {
+            loadLevel(currentLevel);
+        });
+
+        document.getElementById('next-level-btn').addEventListener('click', () => {
+            currentLevel++;
+            loadLevel(currentLevel);
+        });
+
+        // --- Игровой цикл ---
+        Events = Matter.Events;
+        Events.on(engine, 'afterUpdate', () => {
+            checkWin();
+            
+            // Показываем кнопку рестарта если конфета упала
+            if (candy && candy.position.y > window.innerHeight + 50 && !isGameWon) {
+                document.getElementById('ui').innerText = "😞 Конфета упала! Попробуй ещё раз";
+                document.getElementById('ui').style.color = '#e74c3c';
+                document.getElementById('restart-btn').style.display = 'block';
+                if (tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('error');
+            }
+        });
+
+        // --- Запуск ---
+        Render.run(render);
+        const runner = Runner.create();
+        Runner.run(runner, engine);
+        loadLevel(currentLevel);
+
+        // --- Адаптация под ресайз ---
+        window.addEventListener('resize', () => {
+            render.canvas.width = window.innerWidth;
+            render.canvas.height = window.innerHeight;
+            loadLevel(currentLevel);
+        });
+    </script>
 </body>
 </html>
